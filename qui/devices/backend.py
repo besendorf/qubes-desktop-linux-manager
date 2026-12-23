@@ -17,7 +17,7 @@
 #
 # You should have received a copy of the GNU Lesser General Public License along
 # with this program; if not, see <http://www.gnu.org/licenses/>.
-from typing import Set, Optional, List
+from typing import Callable, Set, Optional, List
 
 import qubesadmin
 import qubesadmin.exc
@@ -38,6 +38,7 @@ _ = t.gettext
 
 FEATURE_HIDE_CHILDREN = "device-hide-children"
 FEATURE_ATTACH_WITH_MIC = "device-attach-with-mic"
+FEATURE_AUDIOVM = "service.audiovm"
 FEATURE_RESOLUTION = "device-qvc-resolution"  # dev_id=resolution, space delimited
 
 
@@ -116,6 +117,29 @@ class VM:
             return False
 
     @property
+    def is_audiovm(self) -> bool:
+        """
+        Can this VM be used as an AudioVM? That's dom0 and qubes with the
+        audiovm service enabled.
+        """
+        try:
+            return self.vm_class == "AdminVM" or bool(
+                self._vm.features.get(FEATURE_AUDIOVM, False)
+            )
+        except qubesadmin.exc.QubesException:
+            return False
+
+    @property
+    def needs_start(self) -> bool:
+        """
+        Does the VM have to be started before it can be used?
+        """
+        try:
+            return self.vm_class != "AdminVM" and not self._vm.is_running()
+        except qubesadmin.exc.QubesException:
+            return False
+
+    @property
     def vm_object(self):
         """
         Get the qubesadmin.vm.QubesVM object.
@@ -159,6 +183,88 @@ class VM:
             )
         except (AttributeError, qubesadmin.exc.QubesException):
             self._devices_denied = []
+
+
+class AudioRouting:
+    """
+    Available AudioVMs, and the choice which of them is used
+    """
+
+    def __init__(self, qapp: qubesadmin.Qubes, gtk_app: Gtk.Application):
+        self.qapp = qapp
+        self.gtk_app = gtk_app
+        self.audiovms: Set[VM] = set()
+
+    @property
+    def is_switchable(self) -> bool:
+        """Is there more than one AudioVM to choose from?"""
+        return len(self.audiovms) > 1
+
+    @property
+    def sorted_audiovms(self) -> List[VM]:
+        """AudioVMs in the order for menus: dom0 first, then by name"""
+        return sorted(self.audiovms, key=lambda vm: (vm.vm_class != "AdminVM", vm.name))
+
+    @property
+    def default_audiovm(self) -> Optional[VM]:
+        """The default AudioVM, None if there is none or we can't access it"""
+        try:
+            audiovm = self.qapp.default_audiovm
+        except (AttributeError, qubesadmin.exc.QubesException):
+            return None
+        return VM(audiovm) if audiovm else None
+
+    def set_default_audiovm(self, audiovm: VM):
+        """Use the provided AudioVM for all qubes that use the default one."""
+
+        def apply():
+            self.qapp.default_audiovm = audiovm.vm_object
+
+        self._switch(
+            audiovm,
+            apply,
+            _("{} is now the default audio qube.").format(audiovm),
+            "audiovm-default",
+        )
+
+    def _switch(
+        self,
+        audiovm: Optional[VM],
+        apply: Callable[[], None],
+        message: str,
+        notification_id: str,
+    ):
+        """
+        Start the AudioVM if needed, then apply the change. In the opposite
+        order, running qubes would stay connected to the previous AudioVM until
+        the new one is up.
+        """
+        try:
+            if audiovm and audiovm.needs_start:
+                self.gtk_app.emit_notification(
+                    _("Switching audio"),
+                    _("Starting {}").format(audiovm),
+                    Gio.NotificationPriority.NORMAL,
+                    notification_id=notification_id,
+                )
+                audiovm.vm_object.start()
+            apply()
+            self.gtk_app.emit_notification(
+                _("Audio switched"),
+                message,
+                Gio.NotificationPriority.NORMAL,
+                notification_id=notification_id,
+            )
+        except Exception as ex:  # pylint: disable=broad-except
+            self.gtk_app.emit_notification(
+                _("Error"),
+                _("Switching audio to {0} failed. Error: {1} - {2}").format(
+                    audiovm, type(ex).__name__, ex
+                ),
+                Gio.NotificationPriority.HIGH,
+                error=True,
+                notification_id=notification_id,
+            )
 
 
 INPUT_CATEGORIES = (

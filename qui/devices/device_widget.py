@@ -72,7 +72,7 @@ class DeviceMenu(Gtk.Menu):
 
     def __init__(
         self,
-        main_item: actionable_widgets.MainDeviceWidget,
+        main_item: actionable_widgets.MainDeviceWidget | actionable_widgets.AudioWidget,
         vms: List[backend.VM],
         dispvm_templates: List[backend.VM],
     ):
@@ -120,6 +120,7 @@ class DevicesTray(Gtk.Application):
 
         self.dispatcher: qubesadmin.events.EventsDispatcher = dispatcher
         self.qapp: qubesadmin.Qubes = qapp
+        self.audio = backend.AudioRouting(qapp, self)
 
         self.set_application_id(self.name)
         self.register()  # register Gtk Application
@@ -204,6 +205,13 @@ class DevicesTray(Gtk.Application):
             self.update_resolution,
         )
 
+        self.dispatcher.add_handler(
+            "domain-feature-set:" + backend.FEATURE_AUDIOVM, self.update_audiovm
+        )
+        self.dispatcher.add_handler(
+            "domain-feature-delete:" + backend.FEATURE_AUDIOVM, self.update_audiovm
+        )
+
         for feature in [backend.FEATURE_HIDE_CHILDREN, backend.FEATURE_ATTACH_WITH_MIC]:
 
             self.dispatcher.add_handler(
@@ -279,6 +287,7 @@ class DevicesTray(Gtk.Application):
         self.dispvm_templates.clear()
         self.active_usbvms.clear()
         self.dormant_usbvms.clear()
+        self.audio.audiovms.clear()
         self.cameras_to_hide = []
 
         self.initialize_vm_data()
@@ -291,6 +300,8 @@ class DevicesTray(Gtk.Application):
     def initialize_vm_data(self):
         for vm in self.qapp.domains:
             wrapped_vm = backend.VM(vm)
+            if wrapped_vm.is_audiovm:
+                self.audio.audiovms.add(wrapped_vm)
             try:
                 if not vm.features.get("internal", False):
                     if wrapped_vm.is_attachable:
@@ -475,6 +486,19 @@ class DevicesTray(Gtk.Application):
             if wrapped_vm.name == vm:
                 self.dispvm_templates.discard(wrapped_vm)
                 break
+
+        for wrapped_vm in self.audio.audiovms:
+            if wrapped_vm.name == vm:
+                self.audio.audiovms.discard(wrapped_vm)
+                break
+
+    def update_audiovm(self, vm, _event, **_kwargs):
+        """The audiovm service was enabled or disabled"""
+        wrapped_vm = backend.VM(vm)
+        if wrapped_vm.is_audiovm:
+            self.audio.audiovms.add(wrapped_vm)
+        else:
+            self.audio.audiovms.discard(wrapped_vm)
 
     def update_single_feature(self, _vm, _event, feature, value=None, oldvalue=None):
         if not value:
@@ -842,6 +866,24 @@ class DevicesTray(Gtk.Application):
             device_item.set_submenu(device_menu)
 
             menu_items.append(device_item)
+
+        if self.audio.is_switchable:
+            menu_items.append(
+                actionable_widgets.generate_wrapper_widget(
+                    Gtk.MenuItem,
+                    "activate",
+                    actionable_widgets.InfoHeader("Audio qube"),
+                )
+            )
+            audio_widget = actionable_widgets.AudioWidget(self.audio, theme)
+            audio_item = actionable_widgets.generate_wrapper_widget(
+                Gtk.MenuItem, "activate", audio_widget
+            )
+            audio_item.set_reserve_indicator(False)
+            audio_menu = DeviceMenu(audio_widget, sorted_vms, sorted_dispvms)
+            audio_menu.set_reserve_toggle_size(False)
+            audio_item.set_submenu(audio_menu)
+            menu_items.append(audio_item)
 
         for wrapped_vm in self.dormant_usbvms:
             usbvm_item = actionable_widgets.generate_wrapper_widget(

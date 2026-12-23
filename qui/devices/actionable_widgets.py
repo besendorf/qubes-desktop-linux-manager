@@ -382,6 +382,13 @@ class ToggleFeatureItem(ActionableWidget, SimpleActionWidget):
         )
 
 
+def audiovm_label(audiovm: backend.VM) -> str:
+    """Name of an AudioVM, with a note if choosing it starts the qube"""
+    if audiovm.needs_start:
+        return audiovm.name + " <i>(will be started)</i>"
+    return audiovm.name
+
+
 #### Start sys-usb (or other custom USBVMs)
 
 
@@ -396,6 +403,54 @@ class StartUSBVM(ActionableWidget, SimpleActionWidget):
 
     async def widget_action(self, *_args):
         await asyncio.to_thread(self.usbvm.vm_object.start)
+
+
+#### Switch AudioVM
+
+
+class SetDefaultAudioVMWidget(ActionableWidget, SimpleActionWidget):
+    """Make a qube the default AudioVM"""
+
+    def __init__(
+        self,
+        audio: backend.AudioRouting,
+        audiovm: backend.VM,
+        is_current: bool,
+        variant: str = "dark",
+    ):
+        super().__init__("check" if is_current else "", audiovm_label(audiovm), variant)
+        self.audio = audio
+        self.audiovm = audiovm
+
+    async def widget_action(self, *_args):
+        await asyncio.to_thread(self.audio.set_default_audiovm, self.audiovm)
+
+
+class AudioWidget(ActionableWidget, SimpleActionWidget):
+    """Current default AudioVM, with a submenu to switch it"""
+
+    def __init__(self, audio: backend.AudioRouting, variant: str = "dark"):
+        self.audio = audio
+        self.variant = variant
+        self.default_audiovm = audio.default_audiovm
+        super().__init__(
+            "audio",
+            "Default: <b>{}</b>".format(self.default_audiovm or "none"),
+            variant,
+        )
+
+    def get_child_widgets(self, _vms, _disp_vm_templates) -> Iterable[ActionableWidget]:
+        """
+        Get list of child widgets, for DeviceMenu
+        """
+        yield InfoHeader("Default audio qube:")
+        for audiovm in self.audio.sorted_audiovms:
+            yield SetDefaultAudioVMWidget(
+                self.audio, audiovm, audiovm == self.default_audiovm, self.variant
+            )
+
+    async def widget_action(self, *_args):
+        """No-op, only shows child item."""
 
 
 #### Configuration-related actions
