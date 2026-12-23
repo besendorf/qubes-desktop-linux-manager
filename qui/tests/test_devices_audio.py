@@ -7,6 +7,7 @@ from unittest import mock
 
 import pytest
 
+from qubesadmin import DEFAULT
 from qubesadmin.exc import QubesException
 from qubesadmin.tests.mock_app import MockDispatcher, MockQube, MockQubes
 from qui.devices import actionable_widgets, backend, device_widget
@@ -21,6 +22,8 @@ def qapp():
         ("sys-audio", True, {"service.audiovm": "1"}),
         ("sys-bluetooth", False, {"service.audiovm": "1"}),
         ("sys-disabled", True, {"service.audiovm": ""}),
+        ("call", True, {}),
+        ("silent", True, {}),
     ):
         app._qubes[name] = MockQube(
             name=name, qapp=app, running=running, features=features
@@ -32,6 +35,12 @@ def qapp():
             backend.FEATURE_AUDIOVM,
         ):
             mock_vm.features.setdefault(feature, None)
+    for name, audiovm, is_default in (
+        ("call", "sys-audio", False),
+        ("silent", "", False),
+    ):
+        app._qubes[name].properties["audiovm"].value = audiovm
+        app._qubes[name].properties["audiovm"].default = is_default
     app._global_properties["default_audiovm"].value = "dom0"
     app.update_vm_calls()
     app.update_global_properties()
@@ -62,7 +71,9 @@ def texts(widgets):
     for item in widgets:
         if isinstance(item, actionable_widgets.SeparatorItem):
             result.append(None)
-        elif isinstance(item, actionable_widgets.InfoHeader):
+        elif isinstance(
+            item, (actionable_widgets.InfoHeader, actionable_widgets.EmptyInfo)
+        ):
             result.append(item.get_text())
         elif isinstance(item, actionable_widgets.VMWithIcon):
             result.append(item.backend_label.get_text())
@@ -139,6 +150,36 @@ def test_default_items(widget):
         "dom0",
         "sys-audio",
         "sys-bluetooth (will be started)",
+        None,
+        "For a single qube:",
+        "No running qubes",
+    ]
+
+
+def test_qube_items(widget):
+    audio_widget = actionable_widgets.AudioWidget(widget.audio)
+    items = list(audio_widget.get_child_widgets(sorted(widget.vms), []))
+    # no AudioVMs, and no qubes with audio disabled
+    qubes = items[texts(items).index("For a single qube:") + 1 :]
+    assert texts(qubes) == ["call: sys-audio", "sys-disabled", "sys-net", "work"]
+
+    def choices(item):
+        return [
+            (child.text_label.get_text(), child.is_current)
+            for child in item.get_child_widgets()
+        ]
+
+    assert choices(qubes[0]) == [
+        ("Default (dom0)", False),
+        ("dom0", False),
+        ("sys-audio", True),
+        ("sys-bluetooth (will be started)", False),
+    ]
+    assert choices(qubes[-1]) == [
+        ("Default (dom0)", True),
+        ("dom0", False),
+        ("sys-audio", False),
+        ("sys-bluetooth (will be started)", False),
     ]
 
 
@@ -196,3 +237,26 @@ def test_failed_start_keeps_audiovm():
     audio.set_default_audiovm(audiovm)
     assert calls.qapp.default_audiovm == "old"
     assert titles(calls) == ["Switching audio", "Error"]
+
+
+def test_set_audiovm_of_qube():
+    audio, audiovm, calls = fake_audio()
+    qube = mock.Mock()
+    qube.name = "work"
+    item = actionable_widgets.SetAudioVMWidget(audio, qube, audiovm, False)
+    run(item.widget_action())
+    assert qube.vm_object.audiovm is audiovm.vm_object
+    assert titles(calls) == ["Audio switched"]
+
+
+def test_reset_audiovm_of_qube():
+    audio, audiovm, calls = fake_audio(running=False)
+    calls.qapp.default_audiovm = audiovm.vm_object
+    qube = mock.Mock()
+    qube.name = "work"
+    item = actionable_widgets.SetAudioVMWidget(audio, qube, None, False)
+    run(item.widget_action())
+    # the default AudioVM is started as well
+    calls.start.assert_called_once_with()
+    assert qube.vm_object.audiovm is DEFAULT
+    assert titles(calls) == ["Switching audio", "Audio switched"]

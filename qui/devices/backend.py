@@ -17,7 +17,7 @@
 #
 # You should have received a copy of the GNU Lesser General Public License along
 # with this program; if not, see <http://www.gnu.org/licenses/>.
-from typing import Callable, Set, Optional, List
+from typing import Callable, Set, Optional, List, Tuple
 
 import qubesadmin
 import qubesadmin.exc
@@ -225,6 +225,32 @@ class AudioRouting:
             apply,
             _("{} is now the default audio qube.").format(audiovm),
             "audiovm-default",
+        )
+
+    def get_audiovm(self, vm: VM) -> Tuple[Optional[VM], bool]:
+        """
+        The AudioVM of a qube, None if there is none or we can't access it, and
+        whether the qube uses the default one.
+        """
+        try:
+            audiovm = vm.vm_object.audiovm
+            is_default = vm.vm_object.property_is_default("audiovm")
+        except (AttributeError, qubesadmin.exc.QubesException):
+            return None, False
+        return (VM(audiovm) if audiovm else None), is_default
+
+    def set_audiovm(self, vm: VM, audiovm: Optional[VM]):
+        """Use the provided AudioVM for a qube, or the default one if None."""
+
+        def apply():
+            vm.vm_object.audiovm = audiovm.vm_object if audiovm else qubesadmin.DEFAULT
+
+        new_audiovm = audiovm or self.default_audiovm
+        self._switch(
+            new_audiovm,
+            apply,
+            _("{0} now uses {1} for audio.").format(vm, new_audiovm or _("no qube")),
+            "audiovm-" + vm.name,
         )
 
     def _switch(

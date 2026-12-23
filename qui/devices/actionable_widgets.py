@@ -426,6 +426,72 @@ class SetDefaultAudioVMWidget(ActionableWidget, SimpleActionWidget):
         await asyncio.to_thread(self.audio.set_default_audiovm, self.audiovm)
 
 
+class SetAudioVMWidget(ActionableWidget, SimpleActionWidget):
+    """Set the AudioVM of a single qube"""
+
+    def __init__(
+        self,
+        audio: backend.AudioRouting,
+        vm: backend.VM,
+        audiovm: Optional[backend.VM],
+        is_current: bool,
+        variant: str = "dark",
+    ):
+        """
+        :param vm: qube to change
+        :param audiovm: the AudioVM to use, None for the default one
+        """
+        if audiovm:
+            label = audiovm_label(audiovm)
+        else:
+            default = audio.default_audiovm
+            label = "Default ({})".format(audiovm_label(default) if default else "none")
+        super().__init__("check" if is_current else "", label, variant)
+        self.audio = audio
+        self.vm = vm
+        self.audiovm = audiovm
+        self.is_current = is_current
+
+    async def widget_action(self, *_args):
+        await asyncio.to_thread(self.audio.set_audiovm, self.vm, self.audiovm)
+
+
+class QubeAudioWidget(ActionableWidget, VMWithIcon):
+    """A qube and the AudioVM it uses, with a submenu to switch it"""
+
+    def __init__(
+        self,
+        audio: backend.AudioRouting,
+        vm: backend.VM,
+        audiovm: Optional[backend.VM],
+        is_default: bool,
+        variant: str = "dark",
+    ):
+        name = vm.name
+        if not is_default:
+            name += ": <b>{}</b>".format(audiovm)
+        super().__init__(vm, variant=variant, name=name)
+        self.audio = audio
+        self.vm = vm
+        self.audiovm = audiovm
+        self.is_default = is_default
+        self.variant = variant
+
+    def get_child_widgets(self) -> Iterable[ActionableWidget]:
+        yield SetAudioVMWidget(self.audio, self.vm, None, self.is_default, self.variant)
+        for audiovm in self.audio.sorted_audiovms:
+            yield SetAudioVMWidget(
+                self.audio,
+                self.vm,
+                audiovm,
+                not self.is_default and audiovm == self.audiovm,
+                self.variant,
+            )
+
+    async def widget_action(self, *_args):
+        """No-op, only shows child item."""
+
+
 class AudioWidget(ActionableWidget, SimpleActionWidget):
     """Current default AudioVM, with a submenu to switch it"""
 
@@ -439,7 +505,7 @@ class AudioWidget(ActionableWidget, SimpleActionWidget):
             variant,
         )
 
-    def get_child_widgets(self, _vms, _disp_vm_templates) -> Iterable[ActionableWidget]:
+    def get_child_widgets(self, vms, _disp_vm_templates) -> Iterable[ActionableWidget]:
         """
         Get list of child widgets, for DeviceMenu
         """
@@ -448,6 +514,22 @@ class AudioWidget(ActionableWidget, SimpleActionWidget):
             yield SetDefaultAudioVMWidget(
                 self.audio, audiovm, audiovm == self.default_audiovm, self.variant
             )
+
+        qube_widgets = []
+        for vm in vms:
+            audiovm, is_default = self.audio.get_audiovm(vm)
+            # leave out qubes with audio disabled, such as most service qubes
+            if vm.is_audiovm or (audiovm is None and not is_default):
+                continue
+            qube_widgets.append(
+                QubeAudioWidget(self.audio, vm, audiovm, is_default, self.variant)
+            )
+
+        yield SeparatorItem()
+        yield InfoHeader("For a single qube:")
+        yield from qube_widgets
+        if not qube_widgets:
+            yield EmptyInfo(NO_RUNNING_QUBES)
 
     async def widget_action(self, *_args):
         """No-op, only shows child item."""
